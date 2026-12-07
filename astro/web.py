@@ -26,8 +26,23 @@ from flask import (
     Flask, abort, flash, jsonify, redirect, render_template, request, url_for,
 )
 
-from .forms import FormError, parse_create_request, parse_marking_request
-from .solver import STATUS_LABELS, Conflict, Spot, solve
+from .forms import (
+    FormError,
+    parse_compare_request,
+    parse_create_request,
+    parse_marking_request,
+)
+from .solver import (
+    FULL_RESULT_MAX_SPOTS,
+    GROUP_COVER_PAGE_CAP,
+    MAX_GROUP_SPOTS,
+    MAX_TOTAL_SPOTS,
+    STATUS_LABELS,
+    Conflict,
+    Spot,
+    build_comparison,
+    solve,
+)
 from .storage import Storage
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -35,6 +50,13 @@ DEFAULT_DB = PROJECT_ROOT / "data" / "astro.db"
 
 DECISION_LABELS = {"required": "必用", "excluded": "排除"}
 EVIDENCE_LABELS = {"dark": "暗场照", "starmap": "星图", "manual": "人工判断"}
+
+LIMITS_INFO = {
+    "max_total_spots": MAX_TOTAL_SPOTS,
+    "max_group_spots": MAX_GROUP_SPOTS,
+    "full_result_max_spots": FULL_RESULT_MAX_SPOTS,
+    "group_cover_page_cap": GROUP_COVER_PAGE_CAP,
+}
 
 
 def create_app(db_path: Optional[str] = None) -> Flask:
@@ -55,6 +77,16 @@ def create_app(db_path: Optional[str] = None) -> Flask:
     app.jinja_env.globals["DECISION_LABELS"] = DECISION_LABELS
     app.jinja_env.globals["EVIDENCE_LABELS"] = EVIDENCE_LABELS
     app.jinja_env.globals["STATUS_LABELS"] = STATUS_LABELS
+    app.jinja_env.globals["LIMITS_INFO"] = LIMITS_INFO
+    app.jinja_env.globals["GROUP_COVER_PAGE_CAP"] = GROUP_COVER_PAGE_CAP
+
+    @app.template_filter("intcomma")
+    def _intcomma(value: Any) -> str:
+        """大整数千分位（解释总数/票数可能达到 2^48 量级）。"""
+        try:
+            return f"{int(value):,}"
+        except (TypeError, ValueError):
+            return str(value)
 
     _register_routes(app)
     return app
@@ -108,6 +140,16 @@ def wants_json() -> bool:
     return False
 
 
+def form_error_payload(err: FormError) -> Dict[str, Any]:
+    """把 FormError 转成 JSON 载荷；条数/分组违规附带结构化 details。"""
+    payload: Dict[str, Any] = {"ok": False, "error": err.message}
+    violation = getattr(err, "limit_violation", None)
+    if violation:
+        payload["code"] = "limit_exceeded"
+        payload["limit"] = violation
+    return payload
+
+
 def load_or_404(storage: Storage, aid: int) -> Dict[str, Any]:
     data = storage.get_analysis(aid)
     if data is None:
@@ -143,11 +185,29 @@ def render_detail_page(
     conflict: Optional[Conflict] = None,
     attempted: Optional[Dict[str, Any]] = None,
     status: int = 200,
+    compare: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, int]:
     ctx = detail_context(data)
     ctx["conflict"] = conflict
     ctx["attempted"] = attempted
+    ctx["compare"] = compare
     return render_template("detail.html", **ctx), status
+
+
+def result_json(result: Any) -> Dict[str, Any]:
+    """≤16 亮斑返回原有完整结果（含全部全局覆盖）；更大的分析只返回汇总
+    （含分组计数，不物化跨组组合与全部覆盖）。"""
+    full = result.n_spots <= FULL_RESULT_MAX_SPOTS
+    return result.to_dict(include_covers=full, include_groups=not full)
+
+
+def build_compare_payload(
+    result: Any, spot_labels: Dict[int, str], kind: str, x: int, y: int
+) -> Optional[Dict[str, Any]]:
+    comparison = build_comparison(result, (kind, int(x), int(y)))
+    if comparison is None:
+        return None
+    return comparison.to_dict(spot_labels=spot_labels)
 
 
 def json_detail(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -156,6 +216,7 @@ def json_detail(data: Dict[str, Any]) -> Dict[str, Any]:
         "id": data["id"],
         "title": data["title"],
         "created_at": data["created_at"],
+        "limits": LIMITS_INFO,
         "photos": [
             {
                 "seq": p["seq"],
@@ -167,8 +228,8 @@ def json_detail(data: Dict[str, Any]) -> Dict[str, Any]:
             for p in data["photos"]
         ],
         "markings": data["markings"],
-        "result": ctx["result"].to_dict(),
-        "baseline": ctx["baseline"].to_dict(),
+        "result": result_json(ctx["result"]),
+        "baseline": result_json(ctx["baseline"]),
     }
 
 
@@ -204,7 +265,7 @@ def apply_marking(storage: Storage, aid: int, parsed: Dict[str, Any]):
             "message": proposed.conflict.message,
             "conflict": proposed.conflict.to_dict(),
             "attempted": parsed,
-            "current_result": current.to_dict(),
+            "current_result": result_json(current),
         }
         html = None
         if not wants_json():
@@ -224,7 +285,11 @@ def apply_marking(storage: Storage, aid: int, parsed: Dict[str, Any]):
         parsed.get("note", ""),
     )
     data = storage.get_analysis(aid)  # 刷新
-    payload = {"ok": True, "id": aid, "result": detail_context(data)["result"].to_dict()}
+    payload = {
+        "ok": True,
+        "id": aid,
+        "result": result_json(detail_context(data)["result"]),
+    }
     if wants_json():
         return 200, payload, None
     return 303, payload, ("redirect", url_for("detail", aid=aid))
@@ -246,7 +311,7 @@ def _register_routes(app: Flask) -> None:
     @app.errorhandler(FormError)
     def form_error(err: FormError):
         if wants_json():
-            return jsonify({"ok": False, "error": err.message}), 400
+            return jsonify(form_error_payload(err)), 400
         return render_template("new.html", error=err.message, form_values={}), 400
 
     @app.get("/healthz")
@@ -281,7 +346,7 @@ def _register_routes(app: Flask) -> None:
             title, photos = parse_create_request(request)
         except FormError as err:
             if wants_json():
-                return jsonify({"ok": False, "error": err.message}), 400
+                return jsonify(form_error_payload(err)), 400
             return render_template("new.html", error=err.message, form_values={}), 400
         aid = storage.create_analysis(title, photos)
         if wants_json():
@@ -292,7 +357,31 @@ def _register_routes(app: Flask) -> None:
     @app.get("/analyses/<int:aid>")
     def detail(aid: int):
         data = load_or_404(storage, aid)
-        html, status = render_detail_page(data)
+        compare_payload = None
+        # 无 JS 时对照按钮是带查询参数的普通链接；JS 拦截后走 /api 对照接口。
+        if request.args.get("kind") is not None:
+            try:
+                kind, cx, cy = parse_compare_request(request.args)
+                ctx = detail_context(data)
+                compare_payload = build_compare_payload(
+                    ctx["result"], ctx["spot_labels"], kind, cx, cy
+                )
+                if compare_payload is None:
+                    abort(400, description=f"来源 {kind}@({cx},{cy}) 不是本分析的候选来源")
+                if compare_payload.get("pending") is False:
+                    # 深链打开时该点已不是待查（例如标记后收藏的旧链接）：
+                    # 不渲染空对照，改为提示新判定（与前端自动收起语义一致）。
+                    flash(
+                        f"{compare_payload['point']['label']} 当前判定为「"
+                        f"{compare_payload.get('status_label', compare_payload.get('status'))}」"
+                        f"（{compare_payload.get('votes')}/"
+                        f"{compare_payload.get('total_covers')}），已不再是待查坏点，未展开对照。",
+                        "ok",
+                    )
+                    compare_payload = None
+            except FormError as err:
+                flash(err.message, "error")
+        html, status = render_detail_page(data, compare=compare_payload)
         return html, status
 
     @app.post("/analyses/<int:aid>/markings")
@@ -347,7 +436,7 @@ def _register_routes(app: Flask) -> None:
         try:
             title, photos = parse_create_request(request)
         except FormError as err:
-            return jsonify({"ok": False, "error": err.message}), 400
+            return jsonify(form_error_payload(err)), 400
         aid = storage.create_analysis(title, photos)
         return jsonify({"ok": True, "id": aid}), 201
 
@@ -355,6 +444,48 @@ def _register_routes(app: Flask) -> None:
     def api_detail(aid: int):
         data = load_or_404(storage, aid)
         return jsonify({"ok": True, **json_detail(data)})
+
+    @app.route("/api/analyses/<int:aid>/compare", methods=["GET", "POST"])
+    def api_compare(aid: int):
+        """待查坏点的两套完整最简解释对照（因子化选取，不展开跨组组合）。
+
+        参数：``kind=D|S``、``x``、``y``（GET 查询串；POST 也接受 JSON/表单），
+        或兼容形式 ``source=D@(x,y)``。当该点在当前标记下已不再待查时，
+        返回 ``pending: false`` 与最新判定，前端据此收起对照。
+        """
+        data = load_or_404(storage, aid)
+        if request.method == "POST":
+            if request.is_json:
+                raw = request.get_json(silent=True) or {}
+                compare_args = {k: raw.get(k) for k in
+                                ("kind", "x", "y", "source", "key")
+                                if isinstance(raw, dict) and raw.get(k) is not None}
+            else:
+                compare_args = request.form
+        else:
+            compare_args = request.args
+        try:
+            kind, cx, cy = parse_compare_request(compare_args)
+        except FormError as err:
+            return jsonify({"ok": False, "error": err.message}), 400
+
+        ctx = detail_context(data)
+        result = ctx["result"]
+        if not result.feasible:
+            return jsonify({
+                "ok": False,
+                "error": "conflict",
+                "message": result.conflict.message if result.conflict else "当前标记下无解",
+                "conflict": result.conflict.to_dict() if result.conflict else None,
+            }), 409
+
+        payload = build_compare_payload(result, ctx["spot_labels"], kind, cx, cy)
+        if payload is None:
+            return jsonify({
+                "ok": False,
+                "error": f"来源 {kind}@({cx},{cy}) 不是本分析亮斑对应的候选来源，无法对照。",
+            }), 400
+        return jsonify(payload)
 
     @app.post("/api/analyses/<int:aid>/markings")
     def api_add_marking(aid: int):

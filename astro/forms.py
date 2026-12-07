@@ -18,7 +18,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from .solver import MAX_SPOTS
+from .solver import check_limits, spots_from_photo_records
 
 MAX_TITLE_LEN = 100
 MAX_NAME_LEN = 100
@@ -107,6 +107,20 @@ def _normalise_spot(raw: Any, where: str) -> Dict[str, int]:
     }
 
 
+def validate_analysis_limits(photos: List[Dict[str, Any]]) -> None:
+    """新规则：总数 ≤48；沿共同候选来源连成的每组 ≤16。
+
+    违规时抛出带具体个数 / 待拆组描述的 :class:`FormError`；
+    解析阶段（写库之前）调用，保证整份分析不入库。
+    """
+    spots = spots_from_photo_records(photos)
+    violation = check_limits(spots)
+    if violation is not None:
+        err = FormError(violation.message)
+        err.limit_violation = violation.to_dict()  # type: ignore[attr-defined]
+        raise err
+
+
 def _validate_photos(photos: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     if not isinstance(photos, list) or not photos:
         raise FormError("至少需要 1 张照片。")
@@ -114,7 +128,6 @@ def _validate_photos(photos: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         raise FormError(f"照片数量最多 {MAX_PHOTOS} 张。")
 
     cleaned: List[Dict[str, Any]] = []
-    total_spots = 0
     for p_idx, raw_photo in enumerate(photos):
         if not isinstance(raw_photo, dict):
             raise FormError(f"第 {p_idx + 1} 张照片的数据格式不正确。")
@@ -139,14 +152,10 @@ def _validate_photos(photos: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 f"第 {p_idx + 1} 张照片（{name or f'照片{p_idx + 1}'}）"
                 "至少需要录入 1 个亮斑坐标。"
             )
-        total_spots += len(spots)
-        if total_spots > MAX_SPOTS:
-            raise FormError(
-                f"全部照片的亮斑总数为 {total_spots}，超过上限 {MAX_SPOTS} 个；"
-                "请删减后再提交。"
-            )
         cleaned.append({"name": name, "dx": dx, "dy": dy, "spots": spots})
 
+    # 总数与分组上限在全部照片解析完后统一校验（错误信息需给出个数/组号）。
+    validate_analysis_limits(cleaned)
     return cleaned
 
 
@@ -218,9 +227,7 @@ def parse_flat_form(form: Any) -> Tuple[str, List[Dict[str, Any]]]:
             raise FormError(f"第 {p + 1} 张照片（{name or f'照片{p + 1}'}）至少需要 1 个亮斑坐标。")
         photos.append({"name": name, "dx": dx, "dy": dy, "spots": p_spots})
 
-    total = sum(len(p["spots"]) for p in photos)
-    if total > MAX_SPOTS:
-        raise FormError(f"亮斑总数 {total} 超过上限 {MAX_SPOTS} 个。")
+    validate_analysis_limits(photos)
     return title, photos
 
 
@@ -289,3 +296,33 @@ def parse_marking_request(request: Any) -> Dict[str, Any]:
         "evidence": evidence,
         "note": note,
     }
+
+
+def parse_compare_request(args: Any) -> Tuple[str, int, int]:
+    """解析对照接口的来源参数。
+
+    主形式：``kind=D&x=500&y=500``（kind 也接受 D/坏点 等别名）。
+    兼容形式：``source=D@(500,500)`` / ``source=D:500:500`` / ``key=D,500,500``。
+    """
+    kind_raw = str(args.get("kind", "") or "").strip()
+    x_raw = args.get("x")
+    y_raw = args.get("y")
+
+    if not kind_raw:
+        source_raw = str(args.get("source") or args.get("key") or "").strip()
+        if source_raw:
+            text = source_raw.replace("（", "(").replace("）", ")")
+            import re as _re
+            m = _re.fullmatch(r"\s*([DdSs]|坏点|星点)?\s*[@:,\s]*\(?\s*([+-]?\d+)\s*[,，\s]\s*([+-]?\d+)\s*\)?\s*", text)
+            if m:
+                kind_raw = m.group(1) or "D"
+                x_raw, y_raw = m.group(2), m.group(3)
+            else:
+                raise FormError(f"对照来源参数无法解析：{source_raw!r}（应为 D@(x,y) 形式）。")
+
+    kind = _KIND_ALIASES.get(kind_raw.lower() if kind_raw.isascii() else kind_raw)
+    if kind is None:
+        raise FormError(f"对照来源类型非法：{kind_raw!r}（应为 D/坏点 或 S/星点）。")
+    x = strict_int(x_raw if x_raw is not None else "", "对照来源 x 坐标")
+    y = strict_int(y_raw if y_raw is not None else "", "对照来源 y 坐标")
+    return kind, x, y

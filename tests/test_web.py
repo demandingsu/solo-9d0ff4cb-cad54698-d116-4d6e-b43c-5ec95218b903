@@ -254,13 +254,53 @@ def test_json_data_hidden_field_create(client):
 
 
 def test_too_many_spots_rejected(client):
-    payload = {"title": "超限", "photos": [
+    # 新规则：总数上限 48；49 个互不相干亮斑（各自成组）仍因总数超限被拒。
+    payload = {"title": "总数超限", "photos": [
         {"name": "首张", "dx": 0, "dy": 0,
-         "spots": [{"x": i, "y": i} for i in range(17)]}
+         "spots": [{"x": i, "y": 1000 + i} for i in range(49)]}
     ]}
     resp = client.post("/api/analyses", json=payload)
     assert resp.status_code == 400
-    assert "16" in resp.get_json()["error"]
+    body = resp.get_json()
+    assert "49" in body["error"] and "48" in body["error"]
+    assert body.get("code") == "limit_exceeded"
+    # 整份分析未入库
+    assert client.get("/api/analyses").get_json()["analyses"] == []
+
+
+def test_group_over_sixteen_rejected_and_not_persisted(client):
+    # 17 个完全相同坐标的亮斑共享同一对候选来源 => 同一个组含 17 个亮斑。
+    payload = {"title": "组超限", "photos": [
+        {"name": "首张", "dx": 0, "dy": 0,
+         "spots": [{"x": 300, "y": 200} for _ in range(17)]}
+    ]}
+    resp = client.post("/api/analyses", json=payload)
+    assert resp.status_code == 400
+    body = resp.get_json()
+    assert body.get("code") == "limit_exceeded"
+    msg = body["error"]
+    assert "第 1 组" in msg and "17" in msg and "16" in msg
+    assert body["limit"]["oversized_groups"][0]["spot_count"] == 17
+    assert client.get("/api/analyses").get_json()["analyses"] == []
+
+
+def test_forty_eight_disjoint_spots_accepted_as_summary(client):
+    payload = {"title": "48 个互斥亮斑", "photos": [
+        {"name": "首张", "dx": 0, "dy": 0,
+         "spots": [{"x": i, "y": 2000 + i} for i in range(48)]}
+    ]}
+    resp = client.post("/api/analyses", json=payload)
+    assert resp.status_code == 201, resp.get_data(as_text=True)
+    aid = resp.get_json()["id"]
+    detail = client.get(f"/api/analyses/{aid}").get_json()
+    res = detail["result"]
+    assert res["n_spots"] == 48
+    assert res["min_sources"] == 48
+    assert res["n_explanations"] == 2 ** 48
+    assert "covers" not in res  # 大分析只返回汇总
+    assert len(res["groups"]) == 48
+    d0 = next(s for s in res["pending_dead"] if (s["x"], s["y"]) == (0, 2000))
+    assert d0["votes"] == 2 ** 47 and d0["total_covers"] == 2 ** 48
 
 
 def test_non_integer_coordinate_rejected(client):

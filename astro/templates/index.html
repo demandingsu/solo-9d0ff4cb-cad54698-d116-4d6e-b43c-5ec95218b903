@@ -4,8 +4,9 @@
 <section class="page-head">
   <div>
     <h1>亮斑来源甄别记录</h1>
-    <p class="muted">录入各照片相对首张的整数平移与亮斑像素坐标（每份分析至多 16 个亮斑），
-      系统用最少的不同来源解释全部亮斑，并区分建议遮蔽的坏点与待查点。</p>
+    <p class="muted">录入各照片相对首张的整数平移与亮斑像素坐标（每份分析至多 48 个亮斑，
+      沿共同候选来源连成的每组至多 16 个），系统按连通组精确计数，用最少的不同来源解释全部亮斑，
+      并区分建议遮蔽的坏点与待查点。</p>
   </div>
   <a class="btn btn-primary" href="{{ url_for('new_page') }}">新建分析</a>
 </section>
@@ -27,9 +28,9 @@
         <td><a class="link-strong" href="{{ url_for('detail', aid=a.id) }}">{{ a.title }}</a></td>
         <td class="muted nowrap">{{ a.created_at }}</td>
         <td>{{ a.photo_count }}</td>
-        <td><strong>{{ a.spot_count }}</strong>/16</td>
+        <td><strong>{{ a.spot_count }}</strong>/48</td>
         <td>{{ a.min_sources }}</td>
-        <td>{{ a.n_explanations }} 套</td>
+        <td>{{ a.n_explanations|intcomma }} 套</td>
         <td>
           {% if a.recommended_count %}<span class="pill pill-recommended">{{ a.recommended_count }} 个</span>
           {% else %}<span class="muted">—</span>{% endif %}

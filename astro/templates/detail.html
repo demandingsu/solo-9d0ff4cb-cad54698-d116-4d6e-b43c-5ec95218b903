@@ -1,6 +1,8 @@
 {% extends "base.html" %}
+{% import "_compare.html" as cmp %}
 {% block title %}分析 #{{ a.id }} · {{ a.title }} · 亮斑甄别台{% endblock %}
 {% block content %}
+<div id="detail-view" data-analysis-id="{{ a.id }}">
 <div id="conflict-banner-slot"></div>
 
 {% if conflict %}
@@ -36,32 +38,55 @@
 </section>
 
 <section class="stat-grid">
-  <div class="stat-card"><div class="stat-num">{{ result.n_spots }}</div><div class="stat-label">亮斑总数</div></div>
-  <div class="stat-card"><div class="stat-num">{{ result.min_sources }}</div><div class="stat-label">最少不同来源</div></div>
-  <div class="stat-card"><div class="stat-num">{{ result.n_explanations }}</div><div class="stat-label">最简解释套数</div></div>
-  <div class="stat-card stat-recommended"><div class="stat-num">{{ result.dead_recommended()|length }}</div><div class="stat-label">建议遮蔽坏点</div></div>
-  <div class="stat-card stat-pending"><div class="stat-num">{{ result.dead_pending()|length }}</div><div class="stat-label">待查坏点</div></div>
+  <div class="stat-card"><div class="stat-num">{{ result.n_spots }}</div><div class="stat-label">亮斑总数（上限 {{ LIMITS_INFO.max_total_spots }}）</div></div>
+  <div class="stat-card"><div class="stat-num">{{ result.min_sources }}</div><div class="stat-label">精确最少来源数</div></div>
+  <div class="stat-card" title="按 {{ result.groups|length }} 个共同来源组分别枚举后取乘积，未展开跨组组合">
+    <div class="stat-num stat-num-big">{{ result.n_explanations|intcomma }}</div>
+    <div class="stat-label">精确最简解释总数（{{ result.groups|length }} 组乘积）</div>
+  </div>
+  <div class="stat-card stat-recommended"><div class="stat-num">{{ result.dead_recommended()|length }}</div><div class="stat-label">建议遮蔽坏点（全票）</div></div>
+  <div class="stat-card stat-pending"><div class="stat-num">{{ result.dead_pending()|length }}</div><div class="stat-label">待查坏点（部分票）</div></div>
   <div class="stat-card"><div class="stat-num">{{ a.markings|length }}</div><div class="stat-label">已生效标记</div></div>
 </section>
 
+<p class="count-note">
+  计数口径：最少来源数 = 各连通组最小覆盖大小之和；解释总数 = 各组本地最简解释套数之积
+  （当前为 <strong>{{ result.n_explanations|intcomma }}</strong> 套，精确整数）；
+  每个来源卡片上的 <code>票数/总套数</code> 已按组间乘积折算为全局精确票数。
+  遮蔽与待查判定沿用原规则：全票→建议遮蔽，部分票→待查，零票→不采用。
+</p>
+
+<div id="compare-slot">
+  {% if compare %}{{ cmp.render_compare(compare) }}{% endif %}
+</div>
+
 {% macro source_card(s) %}
-<article class="source-card status-{{ s.status }}">
+<article class="source-card status-{{ s.status }}"
+         data-source-key="{{ s.kind }}:{{ s.x }}:{{ s.y }}">
   <header class="source-head">
     <span class="source-kind kind-{{ s.kind }}">{{ '坏点' if s.is_dead else '星点' }}</span>
     <strong class="source-coord">@({{ s.x }}, {{ s.y }})</strong>
-    <span class="vote-badge">{{ s.votes }}/{{ s.total_covers }} 套最简解释包含</span>
+    <span class="vote-badge" title="全局精确票数 / 全局最简解释总数（按组乘积折算）">{{ s.votes|intcomma }}/{{ s.total_covers|intcomma }} 套包含</span>
     <span class="status-pill pill-{{ s.status }}">{{ STATUS_LABELS[s.status] }}</span>
   </header>
   <p class="source-spots">
     对应亮斑：
     {% for i in s.spot_indices %}<span class="spot-chip">{{ spot_labels[i] }}</span>{% endfor %}
   </p>
+  {% if s.is_dead and s.status == 'pending' %}
+  <a class="btn btn-small btn-compare"
+     href="{{ url_for('detail', aid=a.id, kind=s.kind, x=s.x, y=s.y) }}"
+     data-compare-key data-cmp-kind="{{ s.kind }}"
+     data-cmp-x="{{ s.x }}" data-cmp-y="{{ s.y }}">
+    🔀 对照两套完整解释（一套用该点 · 一套不用）
+  </a>
+  {% endif %}
   {% set mk = marking_by_key.get(s.key) %}
   {% if mk %}
   <div class="active-mark active-{{ mk.decision }}">
     已凭「{{ EVIDENCE_LABELS[mk.evidence] }}」定为<strong>{{ DECISION_LABELS[mk.decision] }}</strong>
     {% if mk.note %}· 备注：{{ mk.note }}{% endif %}
-    <form method="post" class="inline-form"
+    <form method="post" class="inline-form" data-async-detail
           action="{{ url_for('delete_marking', aid=a.id, mid=mk.id) }}">
       <button class="btn btn-small btn-ghost" type="submit">撤销标记</button>
     </form>
@@ -155,8 +180,46 @@
 </section>
 
 <section class="result-section">
-  <details class="card details-card">
-    <summary>🧩 全部最简解释（共 {{ result.n_explanations }} 套，页面最多展开前 100 套）</summary>
+  <details class="card details-card" open>
+    <summary>🧩 最简解释清单（按共同来源分组枚举；共 {{ result.n_explanations|intcomma }} 套全局解释，不展开跨组组合）</summary>
+    <p class="muted list-intro">
+      每个连通组独立枚举本组的全部最简解释（每组 ≤ {{ LIMITS_INFO.max_group_spots }} 个亮斑）；
+      全局解释是各组解释的组合，总数为各组套数之积。下面逐组列出本地解释（每组最多展开
+      {{ GROUP_COVER_PAGE_CAP }} 套）；点开待查坏点卡片上的「对照两套完整解释」可直接看
+      「用该点 / 不用该点」两套完整全局解释。
+    </p>
+    <div class="group-list">
+      {% for g in result.groups %}
+      <details class="group-block"{% if g.info.spot_count <= 4 and g.n_explanations <= 8 %} open{% endif %}>
+        <summary>
+          <span class="group-tag">第 {{ g.info.gid }} 组</span>
+          {{ g.info.spot_count }} 个亮斑 · 本组最少 {{ g.min_sources }} 个来源 ·
+          本组 {{ g.n_explanations|intcomma }} 套本地解释
+          {% if g.info.shared_keys %}· 共用枢纽：
+            {% for k in g.info.shared_keys[:3] %}
+              <span class="cover-chip cover-{{ k[0] }}">{{ '坏点' if k[0]=='D' else '星点' }}@({{ k[1] }},{{ k[2] }})</span>
+            {% endfor %}
+          {% endif %}
+        </summary>
+        <ol class="cover-list">
+          {% for cover in g.covers[:GROUP_COVER_PAGE_CAP] %}
+          <li>
+            <span class="group-cover-idx muted">#{{ loop.index }}</span>
+            {% for k in cover|sort %}
+              <span class="cover-chip cover-{{ k[0] }}">{{ '坏点' if k[0]=='D' else '星点' }}@({{ k[1] }},{{ k[2] }})</span>
+            {% endfor %}
+          </li>
+          {% endfor %}
+        </ol>
+        {% if g.n_explanations > GROUP_COVER_PAGE_CAP %}
+        <p class="muted">本组其余 {{ (g.n_explanations - GROUP_COVER_PAGE_CAP)|intcomma }} 套本地解释未逐套展开；对照功能只选取其中两套。</p>
+        {% endif %}
+      </details>
+      {% endfor %}
+    </div>
+
+    {% if result.n_spots <= LIMITS_INFO.full_result_max_spots and result.covers %}
+    <h3 class="global-covers-title">跨组组合后的全部全局最简解释（{{ result.n_explanations }} 套，页面最多展开前 100 套）</h3>
     <ol class="cover-list">
       {% for cover in result.covers[:100] %}
       <li>
@@ -167,6 +230,11 @@
       {% endfor %}
     </ol>
     {% if result.n_explanations > 100 %}<p class="muted">其余 {{ result.n_explanations - 100 }} 套可通过 JSON API <code>/api/analyses/{{ a.id }}</code> 查看。</p>{% endif %}
+    {% elif result.n_spots > LIMITS_INFO.full_result_max_spots %}
+    <p class="muted">本分析有 {{ result.n_spots }} 个亮斑（&gt; {{ LIMITS_INFO.full_result_max_spots }}），
+      JSON 接口按约定只返回汇总与分组计数，不再物化全局组合；需要某待查点的两套完整对照请用卡片按钮或
+      <code>GET /api/analyses/{{ a.id }}/compare?kind=D&amp;x=..&amp;y=..</code>。</p>
+    {% endif %}
   </details>
 </section>
 
@@ -183,10 +251,10 @@
       <div>
         <h3 class="baseline-title">原始待查（{{ baseline.dead_pending()|length }}）</h3>
         {% for s in baseline.dead_pending() %}
-          <span class="pill pill-pending">D@({{ s.x }},{{ s.y }}) · {{ s.votes }}/{{ s.total_covers }}</span>
+          <span class="pill pill-pending">D@({{ s.x }},{{ s.y }}) · {{ s.votes|intcomma }}/{{ s.total_covers|intcomma }}</span>
         {% else %}<span class="muted">无</span>{% endfor %}
       </div>
-      <p class="muted">原始最少来源数 {{ baseline.min_sources }}，最简解释 {{ baseline.n_explanations }} 套。</p>
+      <p class="muted">原始最少来源数 {{ baseline.min_sources }}，最简解释 {{ baseline.n_explanations|intcomma }} 套。</p>
     </div>
   </details>
 </section>
@@ -196,7 +264,8 @@
     <div class="markings-head">
       <h2>🏷️ 已生效标记（{{ a.markings|length }}）</h2>
       {% if a.markings %}
-      <form method="post" action="{{ url_for('clear_markings', aid=a.id) }}"
+      <form method="post" data-async-detail
+            action="{{ url_for('clear_markings', aid=a.id) }}"
             onsubmit="return confirm('清除本分析的全部标记并恢复原始清单？');">
         <button class="btn btn-small btn-ghost" type="submit">清除全部标记</button>
       </form>
@@ -216,7 +285,8 @@
             <td class="muted">{{ m.note or '—' }}</td>
             <td class="muted nowrap">{{ m.updated_at }}</td>
             <td>
-              <form method="post" action="{{ url_for('delete_marking', aid=a.id, mid=m.id) }}">
+              <form method="post" data-async-detail
+                    action="{{ url_for('delete_marking', aid=a.id, mid=m.id) }}">
                 <button class="btn btn-small btn-danger-ghost" type="submit">撤销</button>
               </form>
             </td>
@@ -227,8 +297,9 @@
     </div>
     {% else %}
     <p class="muted">暂无标记。在上方来源卡片上选择证据（暗场照 / 星图 / 人工）并点击「定为必用」或「排除」即可重算；
-      若标记会使某个亮斑失去全部解释，系统会自动退回该标记并保留当前清单。</p>
+      若标记会使某个亮斑失去全部解释，系统会自动退回该标记并保留当前清单与已打开的对照。</p>
     {% endif %}
   </div>
 </section>
+</div>{# /#detail-view #}
 {% endblock %}

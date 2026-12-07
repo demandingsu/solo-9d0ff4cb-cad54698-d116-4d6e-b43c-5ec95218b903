@@ -7,7 +7,8 @@
     <p class="muted">
       坐标均为照片内像素整数坐标。平移约定：<code>同一星点在本照片坐标 − (dx, dy) = 首张坐标</code>。
       坏点按<strong>相同像素坐标</strong>跨照片匹配；星点按<strong>扣除平移后相同</strong>匹配。
-      全部照片的亮斑总数不超过 <strong>16</strong>。
+      整份分析的亮斑总数不超过 <strong>48</strong> 个；沿共同候选来源连成的每个组不超过
+      <strong>16</strong> 个亮斑（超限会提示具体个数或需要拆分的组，且整份分析不会入库）。
     </p>
   </div>
   <button type="button" class="btn btn-ghost" id="fill-demo">填入示例数据（3 照片 / 7 亮斑）</button>
@@ -70,7 +71,7 @@
 
   <div class="form-actions">
     <button type="button" class="btn" id="add-photo">＋ 添加照片</button>
-    <span class="counter" id="spot-counter">已填亮斑 <strong>0</strong> / 16</span>
+    <span class="counter" id="spot-counter">已填亮斑 <strong>0</strong> / 48（每组 ≤ 16）</span>
     <span class="spacer"></span>
     <a class="btn btn-ghost" href="{{ url_for('index') }}">取消</a>
     <button type="submit" class="btn btn-primary">提交并计算甄别结果</button>

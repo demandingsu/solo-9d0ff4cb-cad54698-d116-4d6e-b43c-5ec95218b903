@@ -1,0 +1,100 @@
+{# 两套最简解释对照面板；compare 为 astro.solver.Comparison.to_dict() 的结果，
+   与 GET /api/analyses/<id>/compare 返回的 JSON 同构（app.js 按同一结构渲染）。 #}
+{% macro source_chip(s, extra_class="") %}
+<span class="cover-chip cover-{{ s.kind }} {{ extra_class }} {{ 'chip-diff chip-only-a' if s.diff == 'only_a' else ('chip-diff chip-only-b' if s.diff == 'only_b' else '') }}"
+      data-cmp-key="{{ s.key[0] }}:{{ s.key[1] }}:{{ s.key[2] }}">
+  {{ '坏点' if s.kind == 'D' else '星点' }}@({{ s.x }},{{ s.y }})
+  {% if s.is_point %}<span class="chip-point-tag">选定点</span>{% endif %}
+</span>
+{% endmacro %}
+
+{% macro render_compare(c) %}
+<section class="card compare-panel" id="compare-panel"
+         data-cmp-kind="{{ c.point.kind }}" data-cmp-x="{{ c.point.x }}"
+         data-cmp-y="{{ c.point.y }}">
+  <header class="compare-head">
+    <div class="compare-title">
+      <h2>🔀 两套完整最简解释对照：{{ c.point.label }}</h2>
+      <p class="muted compare-meta">
+        所在组：第 {{ c.group.gid }} 组 · {{ c.group.spot_count }} 个亮斑
+        （{{ c.group.spot_numbers|join('、') }}）·
+        当前标记下最少 <strong>{{ c.min_sources }}</strong> 个来源 ·
+        全局最简解释 <strong>{{ c.n_explanations|intcomma }}</strong> 套 ·
+        该点票数 <strong>{{ c.votes|intcomma }}/{{ c.total_covers|intcomma }}</strong>
+      </p>
+    </div>
+    <a class="btn btn-ghost btn-small" href="{{ request.path }}" data-compare-close>收起对照</a>
+  </header>
+
+  <div class="compare-rule">
+    下面两套都是<strong>符合当前全部标记</strong>的完整最简解释；只有「{{ c.group.description }}」
+    这一组内的选择不同，<strong>选定点所在组之外的来源在两套中完全一致</strong>。
+    计数与选取均按连通组分别计算，不展开各组解释的跨组组合。
+  </div>
+
+  <div class="compare-cols">
+    <article class="compare-col compare-use">
+      <h3 class="compare-col-h">
+        方案 A · 一套<strong>使用</strong>该坏点的解释
+        <span class="pill pill-recommended">含 {{ c.point.label }}</span>
+      </h3>
+      <div class="cover-chips">
+        {% for s in c.with.sources %}
+          {{ source_chip(s, 'chip-point' if s.is_point else '') }}
+        {% endfor %}
+      </div>
+      <p class="compare-size muted">完整解释共 {{ c.with.size }} 个来源，覆盖全部 {{ c.n_spots }} 个亮斑。</p>
+    </article>
+
+    <article class="compare-col compare-skip">
+      <h3 class="compare-col-h">
+        方案 B · 一套<strong>不使用</strong>该坏点的解释
+        <span class="pill pill-pending">不含 {{ c.point.label }}</span>
+      </h3>
+      <div class="cover-chips">
+        {% for s in c.without.sources %}
+          {{ source_chip(s) }}
+        {% endfor %}
+      </div>
+      <p class="compare-size muted">完整解释共 {{ c.without.size }} 个来源，覆盖全部 {{ c.n_spots }} 个亮斑。</p>
+    </article>
+  </div>
+
+  <div class="compare-shared">
+    <h3>✅ 组外保持一致的来源（两套完全相同，共 {{ c.outside_shared|length }} 个）</h3>
+    {% if c.outside_shared %}
+    <div class="cover-chips">
+      {% for s in c.outside_shared %}{{ source_chip(s) }}{% endfor %}
+    </div>
+    {% else %}
+    <p class="muted">该选定点本身就在唯一的组中，没有组外来源。</p>
+    {% endif %}
+  </div>
+
+  {% if c.only_with or c.only_without or c.inside_shared %}
+  <details class="compare-diff">
+    <summary>本组内差异明细（含本组共用来源）</summary>
+    <div class="compare-diff-grid">
+      <div>
+        <h4>仅方案 A 使用（{{ c.only_with|length }}）</h4>
+        <div class="cover-chips">
+          {% for s in c.only_with %}{{ source_chip(s, 'chip-only-a') }}{% else %}<span class="muted">无</span>{% endfor %}
+        </div>
+      </div>
+      <div>
+        <h4>仅方案 B 使用（{{ c.only_without|length }}）</h4>
+        <div class="cover-chips">
+          {% for s in c.only_without %}{{ source_chip(s, 'chip-only-b') }}{% else %}<span class="muted">无</span>{% endfor %}
+        </div>
+      </div>
+      <div>
+        <h4>本组两套都保留（{{ c.inside_shared|length }}）</h4>
+        <div class="cover-chips">
+          {% for s in c.inside_shared %}{{ source_chip(s) }}{% else %}<span class="muted">无</span>{% endfor %}
+        </div>
+      </div>
+    </div>
+  </details>
+  {% endif %}
+</section>
+{% endmacro %}
