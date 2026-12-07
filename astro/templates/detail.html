@@ -1,0 +1,234 @@
+{% extends "base.html" %}
+{% block title %}分析 #{{ a.id }} · {{ a.title }} · 亮斑甄别台{% endblock %}
+{% block content %}
+<div id="conflict-banner-slot"></div>
+
+{% if conflict %}
+<div class="flash flash-error conflict-box" role="alert" id="server-conflict">
+  <h2>⚠ 标记已退回，原清单保留</h2>
+  <p>{{ conflict.message }}</p>
+  <p class="muted">
+    本次尝试的标记（来源 {{ attempted.source_kind }}@({{ attempted.source_x }},{{ attempted.source_y }})
+    设为「{{ DECISION_LABELS[attempted.decision] }}」，证据：{{ EVIDENCE_LABELS[attempted.evidence] }}）
+    <strong>没有写入数据库</strong>；页面仍展示退回前已生效标记下的计算清单。
+  </p>
+</div>
+{% endif %}
+
+{% if form_error %}
+<div class="flash flash-error" role="alert"><strong>标记未生效：</strong>{{ form_error }}</div>
+{% endif %}
+
+<section class="page-head detail-head">
+  <div>
+    <h1>{{ a.title }}
+      <span class="mono id-tag">#{{ a.id }}</span>
+    </h1>
+    <p class="muted">创建于 {{ a.created_at }} · {{ a.photos|length }} 张照片 · {{ result.n_spots }} 个亮斑记录</p>
+  </div>
+  <div class="head-actions">
+    <a class="btn btn-ghost" href="{{ url_for('new_page') }}">新建分析</a>
+    <form method="post" action="{{ url_for('delete_analysis', aid=a.id) }}"
+          onsubmit="return confirm('确定删除分析 #{{ a.id }} 及其全部记录吗？');">
+      <button class="btn btn-danger-ghost" type="submit">删除本分析</button>
+    </form>
+  </div>
+</section>
+
+<section class="stat-grid">
+  <div class="stat-card"><div class="stat-num">{{ result.n_spots }}</div><div class="stat-label">亮斑总数</div></div>
+  <div class="stat-card"><div class="stat-num">{{ result.min_sources }}</div><div class="stat-label">最少不同来源</div></div>
+  <div class="stat-card"><div class="stat-num">{{ result.n_explanations }}</div><div class="stat-label">最简解释套数</div></div>
+  <div class="stat-card stat-recommended"><div class="stat-num">{{ result.dead_recommended()|length }}</div><div class="stat-label">建议遮蔽坏点</div></div>
+  <div class="stat-card stat-pending"><div class="stat-num">{{ result.dead_pending()|length }}</div><div class="stat-label">待查坏点</div></div>
+  <div class="stat-card"><div class="stat-num">{{ a.markings|length }}</div><div class="stat-label">已生效标记</div></div>
+</section>
+
+{% macro source_card(s) %}
+<article class="source-card status-{{ s.status }}">
+  <header class="source-head">
+    <span class="source-kind kind-{{ s.kind }}">{{ '坏点' if s.is_dead else '星点' }}</span>
+    <strong class="source-coord">@({{ s.x }}, {{ s.y }})</strong>
+    <span class="vote-badge">{{ s.votes }}/{{ s.total_covers }} 套最简解释包含</span>
+    <span class="status-pill pill-{{ s.status }}">{{ STATUS_LABELS[s.status] }}</span>
+  </header>
+  <p class="source-spots">
+    对应亮斑：
+    {% for i in s.spot_indices %}<span class="spot-chip">{{ spot_labels[i] }}</span>{% endfor %}
+  </p>
+  {% set mk = marking_by_key.get(s.key) %}
+  {% if mk %}
+  <div class="active-mark active-{{ mk.decision }}">
+    已凭「{{ EVIDENCE_LABELS[mk.evidence] }}」定为<strong>{{ DECISION_LABELS[mk.decision] }}</strong>
+    {% if mk.note %}· 备注：{{ mk.note }}{% endif %}
+    <form method="post" class="inline-form"
+          action="{{ url_for('delete_marking', aid=a.id, mid=mk.id) }}">
+      <button class="btn btn-small btn-ghost" type="submit">撤销标记</button>
+    </form>
+  </div>
+  {% endif %}
+  <form class="mark-form" method="post" action="{{ url_for('add_marking', aid=a.id) }}">
+    <input type="hidden" name="source_kind" value="{{ s.kind }}">
+    <input type="hidden" name="source_x" value="{{ s.x }}">
+    <input type="hidden" name="source_y" value="{{ s.y }}">
+    <label class="evidence-pick">证据来源
+      <select name="evidence">
+        {% if s.is_dead %}
+          <option value="dark" selected>暗场照</option>
+          <option value="starmap">星图</option>
+          <option value="manual">人工判断</option>
+        {% else %}
+          <option value="starmap" selected>星图</option>
+          <option value="dark">暗场照</option>
+          <option value="manual">人工判断</option>
+        {% endif %}
+      </select>
+    </label>
+    <button class="btn btn-success btn-small" name="decision" value="required" type="submit">定为必用 · 重算</button>
+    <button class="btn btn-danger btn-small" name="decision" value="excluded" type="submit">排除 · 重算</button>
+  </form>
+</article>
+{% endmacro %}
+
+<section class="result-section">
+  <h2>🟦 建议遮蔽 <span class="section-sub">—— 每套最简解释都需要的坏点</span></h2>
+  {% if result.dead_recommended() %}
+    <div class="card-grid">
+      {% for s in result.dead_recommended() %}{{ source_card(s) }}{% endfor %}
+    </div>
+  {% else %}
+    <div class="empty-inline">当前约束下没有全票通过的坏点。可在下方待查点上用暗场照确认，使其转为建议遮蔽。</div>
+  {% endif %}
+</section>
+
+<section class="result-section">
+  <h2>🟨 待查 <span class="section-sub">—— 仅部分最简解释用到的坏点（可用暗场照确认或排除后重算）</span></h2>
+  {% if result.dead_pending() %}
+    <div class="card-grid">
+      {% for s in result.dead_pending() %}{{ source_card(s) }}{% endfor %}
+    </div>
+  {% else %}
+    <div class="empty-inline">没有部分入选的坏点：所有坏点候选要么全票必选，要么不进入任何最简解释。</div>
+  {% endif %}
+</section>
+
+<section class="result-section">
+  <h2>⭐ 星点来源 <span class="section-sub">—— 扣除平移后坐标一致；可用星图把某个星点定为必用或排除</span></h2>
+  <div class="card-grid">
+    {% for s in result.star_sources() %}{{ source_card(s) }}{% endfor %}
+  </div>
+</section>
+
+<section class="result-section">
+  <details class="card details-card">
+    <summary>🔍 全部坏点候选（含未进入最简解释者，{{ result.sources.values()|selectattr('is_dead')|list|length }} 个）</summary>
+    <div class="card-grid" style="margin-top:12px">
+      {% for s in result.sources.values()|selectattr('is_dead')|sort(attribute='x') %}{{ source_card(s) }}{% endfor %}
+    </div>
+  </details>
+</section>
+
+<section class="result-section">
+  <details class="card details-card" open>
+    <summary>📋 录入数据核对（含每个亮斑的坏点坐标 D 与星点坐标 S）</summary>
+    <div class="table-wrap">
+      <table class="data-table compact">
+        <thead>
+          <tr><th>#</th><th>照片</th><th>平移 (dx,dy)</th><th>录入像素 (x,y)</th>
+              <th>坏点传感器坐标 D</th><th>扣平移星点坐标 S</th></tr>
+        </thead>
+        <tbody>
+          {% for sp in spots %}
+          <tr>
+            <td class="mono">{{ sp.index + 1 }}</td>
+            <td>{{ sp.photo_seq + 1 }} · {{ sp.photo_name }}</td>
+            <td class="mono">({{ sp.dx }}, {{ sp.dy }})</td>
+            <td class="mono">({{ sp.x }}, {{ sp.y }})</td>
+            <td class="mono coord-dead">D@({{ sp.dkey[1] }}, {{ sp.dkey[2] }})</td>
+            <td class="mono coord-star">S@({{ sp.skey[1] }}, {{ sp.skey[2] }})</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+</section>
+
+<section class="result-section">
+  <details class="card details-card">
+    <summary>🧩 全部最简解释（共 {{ result.n_explanations }} 套，页面最多展开前 100 套）</summary>
+    <ol class="cover-list">
+      {% for cover in result.covers[:100] %}
+      <li>
+        {% for k in cover|sort %}
+          <span class="cover-chip cover-{{ k[0] }}">{{ '坏点' if k[0]=='D' else '星点' }}@({{ k[1] }},{{ k[2] }})</span>
+        {% endfor %}
+      </li>
+      {% endfor %}
+    </ol>
+    {% if result.n_explanations > 100 %}<p class="muted">其余 {{ result.n_explanations - 100 }} 套可通过 JSON API <code>/api/analyses/{{ a.id }}</code> 查看。</p>{% endif %}
+  </details>
+</section>
+
+<section class="result-section">
+  <details class="card details-card">
+    <summary>↩️ 未加任何标记时的原始清单（用于对照；撤销全部标记即恢复）</summary>
+    <div class="baseline-grid">
+      <div>
+        <h3 class="baseline-title">原始建议遮蔽（{{ baseline.dead_recommended()|length }}）</h3>
+        {% for s in baseline.dead_recommended() %}
+          <span class="pill pill-recommended">D@({{ s.x }},{{ s.y }})</span>
+        {% else %}<span class="muted">无</span>{% endfor %}
+      </div>
+      <div>
+        <h3 class="baseline-title">原始待查（{{ baseline.dead_pending()|length }}）</h3>
+        {% for s in baseline.dead_pending() %}
+          <span class="pill pill-pending">D@({{ s.x }},{{ s.y }}) · {{ s.votes }}/{{ s.total_covers }}</span>
+        {% else %}<span class="muted">无</span>{% endfor %}
+      </div>
+      <p class="muted">原始最少来源数 {{ baseline.min_sources }}，最简解释 {{ baseline.n_explanations }} 套。</p>
+    </div>
+  </details>
+</section>
+
+<section class="result-section">
+  <div class="card">
+    <div class="markings-head">
+      <h2>🏷️ 已生效标记（{{ a.markings|length }}）</h2>
+      {% if a.markings %}
+      <form method="post" action="{{ url_for('clear_markings', aid=a.id) }}"
+            onsubmit="return confirm('清除本分析的全部标记并恢复原始清单？');">
+        <button class="btn btn-small btn-ghost" type="submit">清除全部标记</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if a.markings %}
+    <div class="table-wrap">
+      <table class="data-table compact">
+        <thead><tr><th>来源</th><th>坐标</th><th>决定</th><th>证据</th><th>备注</th><th>时间</th><th></th></tr></thead>
+        <tbody>
+          {% for m in a.markings %}
+          <tr>
+            <td><span class="source-kind kind-{{ m.source_kind }}">{{ '坏点' if m.source_kind=='D' else '星点' }}</span></td>
+            <td class="mono">@({{ m.source_x }}, {{ m.source_y }})</td>
+            <td><span class="pill decision-{{ m.decision }}">{{ DECISION_LABELS[m.decision] }}</span></td>
+            <td>{{ EVIDENCE_LABELS[m.evidence] }}</td>
+            <td class="muted">{{ m.note or '—' }}</td>
+            <td class="muted nowrap">{{ m.updated_at }}</td>
+            <td>
+              <form method="post" action="{{ url_for('delete_marking', aid=a.id, mid=m.id) }}">
+                <button class="btn btn-small btn-danger-ghost" type="submit">撤销</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="muted">暂无标记。在上方来源卡片上选择证据（暗场照 / 星图 / 人工）并点击「定为必用」或「排除」即可重算；
+      若标记会使某个亮斑失去全部解释，系统会自动退回该标记并保留当前清单。</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

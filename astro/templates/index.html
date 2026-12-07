@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}记录列表 · 亮斑甄别台{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>亮斑来源甄别记录</h1>
+    <p class="muted">录入各照片相对首张的整数平移与亮斑像素坐标（每份分析至多 16 个亮斑），
+      系统用最少的不同来源解释全部亮斑，并区分建议遮蔽的坏点与待查点。</p>
+  </div>
+  <a class="btn btn-primary" href="{{ url_for('new_page') }}">新建分析</a>
+</section>
+
+{% if analyses %}
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>ID</th><th>标题</th><th>创建时间</th><th>照片</th><th>亮斑</th>
+        <th>最少来源</th><th>最简解释</th><th>建议遮蔽</th><th>待查</th>
+        <th>标记</th><th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for a in analyses %}
+      <tr>
+        <td class="mono">#{{ a.id }}</td>
+        <td><a class="link-strong" href="{{ url_for('detail', aid=a.id) }}">{{ a.title }}</a></td>
+        <td class="muted nowrap">{{ a.created_at }}</td>
+        <td>{{ a.photo_count }}</td>
+        <td><strong>{{ a.spot_count }}</strong>/16</td>
+        <td>{{ a.min_sources }}</td>
+        <td>{{ a.n_explanations }} 套</td>
+        <td>
+          {% if a.recommended_count %}<span class="pill pill-recommended">{{ a.recommended_count }} 个</span>
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
+        <td>
+          {% if a.pending_count %}<span class="pill pill-pending">{{ a.pending_count }} 个</span>
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
+        <td>{{ a.marking_count }}</td>
+        <td class="actions-cell">
+          <a class="btn btn-small" href="{{ url_for('detail', aid=a.id) }}">查看结果</a>
+          <form method="post" action="{{ url_for('delete_analysis', aid=a.id) }}"
+                onsubmit="return confirm('确定删除分析 #{{ a.id }}「{{ a.title }}」及其全部记录吗？');">
+            <button class="btn btn-danger-ghost btn-small" type="submit">删除</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="empty-state">
+  <div class="empty-icon">🔭</div>
+  <h2>还没有分析记录</h2>
+  <p class="muted">新建一份分析，填入重拍照片的平移量和亮斑坐标，即可得到坏点/星点甄别清单。</p>
+  <a class="btn btn-primary" href="{{ url_for('new_page') }}">开始新建分析</a>
+</div>
+{% endif %}
+{% endblock %}

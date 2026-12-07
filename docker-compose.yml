@@ -1,0 +1,21 @@
+services:
+  astro-web:
+    build: .
+    container_name: astro-deadpixel-web
+    ports:
+      - "8000:8000"
+    environment:
+      # SQLite 数据库放在命名卷中，容器重建后记录仍在
+      ASTRO_DB: /data/astro.db
+      FLASK_SECRET_KEY: ${FLASK_SECRET_KEY:-please-change-this-secret-key}
+    volumes:
+      - astro-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  astro-data:

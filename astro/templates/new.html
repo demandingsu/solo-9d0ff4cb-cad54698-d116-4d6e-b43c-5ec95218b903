@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}新建分析 · 亮斑甄别台{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>新建亮斑分析</h1>
+    <p class="muted">
+      坐标均为照片内像素整数坐标。平移约定：<code>同一星点在本照片坐标 − (dx, dy) = 首张坐标</code>。
+      坏点按<strong>相同像素坐标</strong>跨照片匹配；星点按<strong>扣除平移后相同</strong>匹配。
+      全部照片的亮斑总数不超过 <strong>16</strong>。
+    </p>
+  </div>
+  <button type="button" class="btn btn-ghost" id="fill-demo">填入示例数据（3 照片 / 7 亮斑）</button>
+</section>
+
+{% if error %}
+<div class="flash flash-error" role="alert">
+  <strong>输入有误，未创建记录：</strong>{{ error }}
+</div>
+{% endif %}
+
+<form method="post" action="{{ url_for('create_analysis') }}" id="analysis-form" novalidate>
+  <div class="card form-card">
+    <label class="field-label" for="title">分析标题</label>
+    <input class="input" type="text" id="title" name="title" maxlength="100"
+           placeholder="例如：2026-12 天文台移取景重拍甄别" value="">
+  </div>
+
+  <div id="photo-container">
+    {# 初始服务端渲染首张照片与两行亮斑，保证无 JS 也能提交基础数据；
+       app.js 会统一重排 name 索引并接管动态增删。 #}
+    <section class="photo-card" data-photo-card>
+      <div class="photo-head">
+        <h3>照片 <span class="photo-idx">1</span>
+          <span class="badge badge-first">首张 · 平移基准 (0,0)</span>
+        </h3>
+        <button type="button" class="btn btn-danger-ghost btn-small" data-action="remove-photo" hidden>删除照片</button>
+      </div>
+      <div class="form-grid">
+        <label class="field">照片名称（可选）
+          <input class="input" type="text" data-photo-name maxlength="100" placeholder="如：首张 / 主镜机位 A">
+        </label>
+        <label class="field">平移 dx（整数）
+          <input class="input" type="number" step="1" data-dx value="0" readonly>
+        </label>
+        <label class="field">平移 dy（整数）
+          <input class="input" type="number" step="1" data-dy value="0" readonly>
+        </label>
+      </div>
+      <table class="spots-table">
+        <thead><tr><th style="width:48px">#</th><th>亮斑 x（像素）</th><th>亮斑 y（像素）</th><th style="width:64px"></th></tr></thead>
+        <tbody class="spot-rows">
+          <tr class="spot-row">
+            <td class="row-idx">1</td>
+            <td><input class="input spot-x" type="number" step="1" placeholder="x" name="spot_0_0_x"></td>
+            <td><input class="input spot-y" type="number" step="1" placeholder="y" name="spot_0_0_y"></td>
+            <td><button type="button" class="btn btn-danger-ghost btn-small" data-action="remove-spot">删</button></td>
+          </tr>
+          <tr class="spot-row">
+            <td class="row-idx">2</td>
+            <td><input class="input spot-x" type="number" step="1" placeholder="x" name="spot_0_1_x"></td>
+            <td><input class="input spot-y" type="number" step="1" placeholder="y" name="spot_0_1_y"></td>
+            <td><button type="button" class="btn btn-danger-ghost btn-small" data-action="remove-spot">删</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <button type="button" class="btn btn-small btn-add-spot" data-action="add-spot">＋ 添加亮斑</button>
+    </section>
+  </div>
+
+  <div class="form-actions">
+    <button type="button" class="btn" id="add-photo">＋ 添加照片</button>
+    <span class="counter" id="spot-counter">已填亮斑 <strong>0</strong> / 16</span>
+    <span class="spacer"></span>
+    <a class="btn btn-ghost" href="{{ url_for('index') }}">取消</a>
+    <button type="submit" class="btn btn-primary">提交并计算甄别结果</button>
+  </div>
+</form>
+{% endblock %}
